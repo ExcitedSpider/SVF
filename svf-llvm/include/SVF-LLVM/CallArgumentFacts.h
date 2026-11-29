@@ -28,7 +28,8 @@ std::string targetTriple(const CallICFGNode* call);
 /// Name of the external pointer object directly loaded as an argument.
 std::string loadedExternalPointer(const CallICFGNode* call, unsigned index);
 
-/// In main, recognize local memory accesses, structurally equivalent calls,
+/// In main or a local function called directly at one site in main,
+/// inspect both frames for local memory accesses, structurally equivalent calls,
 /// and at most one other direct void callee with integer operands. A repeated
 /// call or a CFG cycle containing this site sets mayRepeat.
 bool localEntryContext(const CallICFGNode* call, std::string& otherCallee, unsigned& otherArity,

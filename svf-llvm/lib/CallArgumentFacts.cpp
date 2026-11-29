@@ -171,36 +171,23 @@ std::string targetTriple(const CallICFGNode* node)
     return LLVMUtil::getTargetTriple(call->getModule()).str();
 }
 
-bool localEntryContext(const CallICFGNode* node, std::string& otherCallee, unsigned& otherArity,
-                       bool& mayRepeat)
+static bool inspectFrame(const llvm::CallBase* site, const llvm::CallBase* call,
+                         std::string& otherCallee, unsigned& otherArity, bool& mayRepeat)
 {
-    const auto* call = instruction(node);
-    if (!call) return false;
-    const auto* fn = call->getFunction();
-    if (fn->getName() != "main" || !fn->hasExternalLinkage() || !fn->use_empty()) return false;
-    for (const auto& module : LLVMModuleSet::getLLVMModuleSet()->getLLVMModules())
-    {
-        if (module.get().getNamedGlobal("llvm.global_ctors")) return false;
-        const auto* entry = module.get().getFunction("main");
-        if (entry && entry != fn) return false;
-    }
-    otherCallee.clear();
-    otherArity = 0;
-    mayRepeat = false;
     llvm::SmallPtrSet<const llvm::BasicBlock*, 16> visited;
     llvm::SmallVector<const llvm::BasicBlock*, 16> pending;
-    pending.append(llvm::succ_begin(call->getParent()), llvm::succ_end(call->getParent()));
+    pending.append(llvm::succ_begin(site->getParent()), llvm::succ_end(site->getParent()));
     while (!pending.empty())
     {
         const auto* next = pending.pop_back_val();
-        if (next == call->getParent()) { mayRepeat = true; break; }
+        if (next == site->getParent()) { mayRepeat = true; break; }
         if (visited.insert(next).second)
             pending.append(llvm::succ_begin(next), llvm::succ_end(next));
     }
-    for (const auto& block : *fn)
+    for (const auto& block : *site->getFunction())
         for (const auto& inst : block)
         {
-            if (&inst == call) continue;
+            if (&inst == site) continue;
             if (const auto* read = llvm::dyn_cast<llvm::LoadInst>(&inst))
             {
                 if (read->isSimple() && localObject(read->getPointerOperand())) continue;
@@ -244,5 +231,33 @@ bool localEntryContext(const CallICFGNode* node, std::string& otherCallee, unsig
             else if (inst.mayReadOrWriteMemory()) return false;
         }
     return true;
+}
+
+bool localEntryContext(const CallICFGNode* node, std::string& otherCallee, unsigned& otherArity,
+                       bool& mayRepeat)
+{
+    const auto* call = instruction(node);
+    if (!call) return false;
+    const auto* fn = call->getFunction();
+    const llvm::CallBase* caller = nullptr;
+    if (fn->getName() != "main")
+    {
+        if (!fn->hasLocalLinkage() || !fn->hasOneUse()) return false;
+        caller = llvm::dyn_cast<llvm::CallInst>(*fn->user_begin());
+        if (!caller || caller->getCalledFunction() != fn) return false;
+    }
+    const auto* entry = caller ? caller->getFunction() : fn;
+    if (entry->getName() != "main" || !entry->hasExternalLinkage() || !entry->use_empty()) return false;
+    for (const auto& module : LLVMModuleSet::getLLVMModuleSet()->getLLVMModules())
+    {
+        if (module.get().getNamedGlobal("llvm.global_ctors")) return false;
+        const auto* main = module.get().getFunction("main");
+        if (main && main != entry) return false;
+    }
+    otherCallee.clear();
+    otherArity = 0;
+    mayRepeat = false;
+    return inspectFrame(call, call, otherCallee, otherArity, mayRepeat) &&
+           (!caller || inspectFrame(caller, call, otherCallee, otherArity, mayRepeat));
 }
 }
