@@ -739,6 +739,12 @@ public:
     {
         return typeInfo->isConstDataOrConstGlobal();
     }
+    /// A local constant global with a guaranteed initializer. Initializer
+    /// values are represented by the existing global PAG stores.
+    bool hasDefinitiveConstantInitializer() const
+    {
+        return typeInfo->hasDefinitiveConstantInitializer();
+    }
     virtual inline bool isConstDataOrAggData() const
     {
         return typeInfo->isConstDataOrAggData();

@@ -59,6 +59,7 @@ public:
         CONST_ARRAY_OBJ = 0x100,  // constant array
         CONST_GLOBAL_OBJ = 0x200,  // global constant object
         CONST_DATA = 0x400,  // constant object str e.g. 5, 10, 1.0
+        DEFINITIVE_CONSTANT_INITIALIZER = 0x800,
     } MEMTYPE;
 
 private:
@@ -215,6 +216,10 @@ public:
     inline bool isConstDataOrConstGlobal()
     {
         return hasFlag(CONST_GLOBAL_OBJ) || hasFlag(CONST_DATA);
+    }
+    inline bool hasDefinitiveConstantInitializer()
+    {
+        return hasFlag(DEFINITIVE_CONSTANT_INITIALIZER);
     }
     inline bool isConstDataOrAggData()
     {

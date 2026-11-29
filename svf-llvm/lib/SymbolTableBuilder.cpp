@@ -875,11 +875,14 @@ void SymbolTableBuilder::initTypeInfo(ObjTypeInfo* typeinfo, const Value* val,
     }
     /// if val is GlobalVar, byteSize is Type's LLVM ByteSize
     /// All GlobalVariable must have constant size
-    else if(SVFUtil::isa<GlobalVariable>(val))
+    else if(const auto* global = SVFUtil::dyn_cast<GlobalVariable>(val))
     {
         typeinfo->setFlag(ObjTypeInfo::GLOBVAR_OBJ);
         if(isConstantObjSym(val))
             typeinfo->setFlag(ObjTypeInfo::CONST_GLOBAL_OBJ);
+        if (global->hasLocalLinkage() && global->isConstant() &&
+                global->hasDefinitiveInitializer())
+            typeinfo->setFlag(ObjTypeInfo::DEFINITIVE_CONSTANT_INITIALIZER);
         analyzeObjType(typeinfo,val);
         elemNum = getNumOfElements(objTy);
         byteSize = typeinfo->getType()->getByteSize();
