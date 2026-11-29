@@ -125,7 +125,9 @@ const BaseObjVar* localArgumentObject(const CallICFGNode* node, unsigned index)
 {
     const auto* obj = localObject(argument(node, index));
     if (!obj || !obj->isStaticAlloca() || obj->isArrayAllocation()) return nullptr;
-    return PAG::getPAG()->getBaseObjVar(LLVMModuleSet::getLLVMModuleSet()->getObjectNode(obj));
+    const auto& objects = LLVMModuleSet::getLLVMModuleSet()->objSyms();
+    const auto found = objects.find(obj);
+    return found == objects.end() ? nullptr : PAG::getPAG()->getBaseObjVar(found->second);
 }
 
 unsigned variadicPointerPrefix(const CallICFGNode* node)
@@ -175,7 +177,13 @@ bool localEntryContext(const CallICFGNode* node, std::string& otherCallee, unsig
     const auto* call = instruction(node);
     if (!call) return false;
     const auto* fn = call->getFunction();
-    if (fn->getName() != "main" || fn->getParent()->getNamedGlobal("llvm.global_ctors")) return false;
+    if (fn->getName() != "main" || !fn->hasExternalLinkage() || !fn->use_empty()) return false;
+    for (const auto& module : LLVMModuleSet::getLLVMModuleSet()->getLLVMModules())
+    {
+        if (module.get().getNamedGlobal("llvm.global_ctors")) return false;
+        const auto* entry = module.get().getFunction("main");
+        if (entry && entry != fn) return false;
+    }
     otherCallee.clear();
     otherArity = 0;
     mayRepeat = false;
