@@ -67,7 +67,7 @@ std::string constantString(const CallICFGNode* node, unsigned index)
     const auto* global = llvm::dyn_cast_or_null<llvm::GlobalVariable>(argument(node, index));
     if (!global || !global->isConstant() || !global->hasLocalLinkage() ||
         !global->hasDefinitiveInitializer()) return {};
-    // Clang emits the literal "" as zeroinitializer; return "\0" for it.
+    // Return "\0" if the literal is "".
     if (const auto* zero = llvm::dyn_cast<llvm::ConstantAggregateZero>(global->getInitializer()))
         if (const auto* array = llvm::dyn_cast<llvm::ArrayType>(zero->getType());
             array && array->getElementType()->isIntegerTy(8) && array->getNumElements() != 0)
