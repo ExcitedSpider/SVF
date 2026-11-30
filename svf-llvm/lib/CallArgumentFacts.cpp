@@ -34,9 +34,13 @@ std::vector<std::pair<const BaseObjVar*, std::string>> immutableObjectBytes()
     auto* pag = PAG::getPAG();
     for (const auto& symbol : modules->objSyms())
     {
+        if (symbol.second == pag->constantSymID() || !pag->hasGNode(symbol.second))
+            continue;
+        const auto* object = pag->getBaseObjVar(symbol.second);
+        if (!object) continue;
         auto bytes = immutableBytes(llvm::dyn_cast<llvm::GlobalVariable>(symbol.first));
         if (!bytes.empty())
-            objects.emplace_back(pag->getBaseObjVar(symbol.second), std::move(bytes));
+            objects.emplace_back(object, std::move(bytes));
     }
     return objects;
 }
