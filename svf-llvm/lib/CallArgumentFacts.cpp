@@ -2,6 +2,7 @@
 #include "SVF-LLVM/LLVMModule.h"
 #include "SVF-LLVM/LLVMUtil.h"
 #include "Graphs/PAG.h"
+#include "llvm/Analysis/TargetLibraryInfo.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/BinaryFormat/Dwarf.h"
 #include "llvm/IR/DebugInfo.h"
@@ -12,24 +13,34 @@ namespace SVF
 {
 namespace
 {
-std::string immutableBytes(const llvm::GlobalVariable* global)
+std::string immutableBytes(const llvm::GlobalVariable* global, unsigned elementBytes)
 {
     if (!global || !global->isConstant() || !global->hasLocalLinkage() ||
         global->isThreadLocal() || !global->hasDefinitiveInitializer()) return {};
     const auto* array = llvm::dyn_cast<llvm::ArrayType>(global->getValueType());
-    if (!array || !array->getElementType()->isIntegerTy(8)) return {};
+    if (!array || !array->getElementType()->isIntegerTy(8 * elementBytes) ||
+        global->getDataLayout().getTypeAllocSize(array->getElementType()) != elementBytes)
+        return {};
+    if (global->getAlign() &&
+        *global->getAlign() < global->getDataLayout().getABITypeAlign(array->getElementType()))
+        return {};
     const auto* initializer = global->getInitializer();
     if (const auto* data = llvm::dyn_cast<llvm::ConstantDataArray>(initializer))
-        return data->getAsString().str();
+        return data->getRawDataValues().str();
     if (llvm::isa<llvm::ConstantAggregateZero>(initializer))
-        return std::string(array->getNumElements(), '\0');
+    {
+        if (array->getNumElements() > std::string().max_size() / elementBytes) return {};
+        return std::string(array->getNumElements() * elementBytes, '\0');
+    }
     return {};
 }
 }
 
-std::vector<std::pair<const BaseObjVar*, std::string>> immutableObjectBytes()
+std::vector<std::pair<const BaseObjVar*, std::string>> immutableObjectBytes(unsigned elementBytes)
 {
     std::vector<std::pair<const BaseObjVar*, std::string>> objects;
+    if (elementBytes != 1 && elementBytes != 2 && elementBytes != 4 && elementBytes != 8)
+        return objects;
     auto* modules = LLVMModuleSet::getLLVMModuleSet();
     auto* pag = PAG::getPAG();
     for (const auto& symbol : modules->objSyms())
@@ -38,7 +49,7 @@ std::vector<std::pair<const BaseObjVar*, std::string>> immutableObjectBytes()
             continue;
         const auto* object = pag->getBaseObjVar(symbol.second);
         if (!object) continue;
-        auto bytes = immutableBytes(llvm::dyn_cast<llvm::GlobalVariable>(symbol.first));
+        auto bytes = immutableBytes(llvm::dyn_cast<llvm::GlobalVariable>(symbol.first), elementBytes);
         if (!bytes.empty())
             objects.emplace_back(object, std::move(bytes));
     }
@@ -102,7 +113,7 @@ const llvm::AllocaInst* localObject(const llvm::Value* value)
 
 std::string constantString(const CallICFGNode* node, unsigned index)
 {
-    auto bytes = immutableBytes(llvm::dyn_cast_or_null<llvm::GlobalVariable>(argument(node, index)));
+    auto bytes = immutableBytes(llvm::dyn_cast_or_null<llvm::GlobalVariable>(argument(node, index)), 1);
     auto end = bytes.find('\0');
     return end == std::string::npos ? std::string{} : bytes.substr(0, end + 1);
 }
@@ -202,6 +213,14 @@ std::string targetTriple(const CallICFGNode* node)
     const auto* call = instruction(node);
     if (!call) return {};
     return LLVMUtil::getTargetTriple(call->getModule()).str();
+}
+
+unsigned wideCharacterBytes(const CallICFGNode* node)
+{
+    const auto* call = instruction(node);
+    if (!call) return 0;
+    const auto* module = call->getModule();
+    return llvm::TargetLibraryInfoImpl(LLVMUtil::getTargetTriple(module)).getWCharSize(*module);
 }
 
 bool localEntryContext(const CallICFGNode* node, std::string& otherCallee, unsigned& otherArity,
