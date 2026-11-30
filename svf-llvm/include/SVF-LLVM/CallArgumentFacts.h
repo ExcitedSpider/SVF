@@ -1,19 +1,11 @@
 #pragma once
 
 #include <string>
-#include <utility>
-#include <vector>
 
 namespace SVF
 {
 class CallICFGNode;
 class BaseObjVar;
-
-/// Definitive byte initializers of immutable, local global integer arrays
-/// whose elements occupy elementBytes bytes without padding (1 or 4).
-/// Each entry pairs the base object with all its initialized bytes,
-/// including zero bytes. Globals with unavailable contents are omitted.
-std::vector<std::pair<const BaseObjVar*, std::string>> immutableObjectBytes(unsigned elementBytes);
 
 namespace CallArgumentFacts
 {

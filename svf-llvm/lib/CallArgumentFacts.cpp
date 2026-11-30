@@ -8,54 +8,6 @@
 #include "llvm/IR/CFG.h"
 #include "llvm/IR/IntrinsicInst.h"
 
-namespace SVF
-{
-namespace
-{
-std::string immutableBytes(const llvm::GlobalVariable* global, unsigned elementBytes)
-{
-    if (!global || !global->isConstant() || !global->hasLocalLinkage() ||
-        global->isThreadLocal() || !global->hasDefinitiveInitializer()) return {};
-    const auto* array = llvm::dyn_cast<llvm::ArrayType>(global->getValueType());
-    if (!array || !array->getElementType()->isIntegerTy(8 * elementBytes) ||
-        global->getDataLayout().getTypeAllocSize(array->getElementType()) != elementBytes)
-        return {};
-    if (global->getAlign() &&
-        *global->getAlign() < global->getDataLayout().getABITypeAlign(array->getElementType()))
-        return {};
-    const auto* initializer = global->getInitializer();
-    if (const auto* data = llvm::dyn_cast<llvm::ConstantDataArray>(initializer))
-        return data->getRawDataValues().str();
-    if (llvm::isa<llvm::ConstantAggregateZero>(initializer))
-    {
-        if (array->getNumElements() > std::string().max_size() / elementBytes) return {};
-        return std::string(array->getNumElements() * elementBytes, '\0');
-    }
-    return {};
-}
-}
-
-std::vector<std::pair<const BaseObjVar*, std::string>> immutableObjectBytes(unsigned elementBytes)
-{
-    std::vector<std::pair<const BaseObjVar*, std::string>> objects;
-    if (elementBytes != 1 && elementBytes != 4)
-        return objects;
-    auto* modules = LLVMModuleSet::getLLVMModuleSet();
-    auto* pag = PAG::getPAG();
-    for (const auto& symbol : modules->objSyms())
-    {
-        if (symbol.second == pag->constantSymID() || !pag->hasGNode(symbol.second))
-            continue;
-        const auto* object = pag->getBaseObjVar(symbol.second);
-        if (!object) continue;
-        auto bytes = immutableBytes(llvm::dyn_cast<llvm::GlobalVariable>(symbol.first), elementBytes);
-        if (!bytes.empty())
-            objects.emplace_back(object, std::move(bytes));
-    }
-    return objects;
-}
-}
-
 namespace SVF::CallArgumentFacts
 {
 namespace
@@ -112,9 +64,18 @@ const llvm::AllocaInst* localObject(const llvm::Value* value)
 
 std::string constantString(const CallICFGNode* node, unsigned index)
 {
-    auto bytes = immutableBytes(llvm::dyn_cast_or_null<llvm::GlobalVariable>(argument(node, index)), 1);
+    const auto* global = llvm::dyn_cast_or_null<llvm::GlobalVariable>(argument(node, index));
+    if (!global || !global->isConstant() || !global->hasLocalLinkage() ||
+        !global->hasDefinitiveInitializer()) return {};
+    if (const auto* zero = llvm::dyn_cast<llvm::ConstantAggregateZero>(global->getInitializer()))
+        if (const auto* array = llvm::dyn_cast<llvm::ArrayType>(zero->getType());
+            array && array->getElementType()->isIntegerTy(8) && array->getNumElements() != 0)
+            return std::string(1, '\0');
+    const auto* data = llvm::dyn_cast<llvm::ConstantDataArray>(global->getInitializer());
+    if (!data || !data->isString()) return {};
+    auto bytes = data->getAsString();
     auto end = bytes.find('\0');
-    return end == std::string::npos ? std::string{} : bytes.substr(0, end + 1);
+    return end == llvm::StringRef::npos ? std::string{} : bytes.take_front(end + 1).str();
 }
 
 std::string declaredInteger(const CallICFGNode* node, unsigned index)
