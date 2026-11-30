@@ -67,6 +67,11 @@ std::string constantString(const CallICFGNode* node, unsigned index)
     const auto* global = llvm::dyn_cast_or_null<llvm::GlobalVariable>(argument(node, index));
     if (!global || !global->isConstant() || !global->hasLocalLinkage() ||
         !global->hasDefinitiveInitializer()) return {};
+    // Return "\0" if the literal is "".
+    if (const auto* zero = llvm::dyn_cast<llvm::ConstantAggregateZero>(global->getInitializer()))
+        if (const auto* array = llvm::dyn_cast<llvm::ArrayType>(zero->getType());
+            array && array->getElementType()->isIntegerTy(8) && array->getNumElements() != 0)
+            return std::string(1, '\0');
     const auto* data = llvm::dyn_cast<llvm::ConstantDataArray>(global->getInitializer());
     if (!data || !data->isString()) return {};
     auto bytes = data->getAsString();
