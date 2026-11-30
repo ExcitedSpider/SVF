@@ -2,7 +2,6 @@
 #include "SVF-LLVM/LLVMModule.h"
 #include "SVF-LLVM/LLVMUtil.h"
 #include "Graphs/PAG.h"
-#include "llvm/Analysis/TargetLibraryInfo.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/BinaryFormat/Dwarf.h"
 #include "llvm/IR/DebugInfo.h"
@@ -39,7 +38,7 @@ std::string immutableBytes(const llvm::GlobalVariable* global, unsigned elementB
 std::vector<std::pair<const BaseObjVar*, std::string>> immutableObjectBytes(unsigned elementBytes)
 {
     std::vector<std::pair<const BaseObjVar*, std::string>> objects;
-    if (elementBytes != 1 && elementBytes != 2 && elementBytes != 4 && elementBytes != 8)
+    if (elementBytes != 1 && elementBytes != 4)
         return objects;
     auto* modules = LLVMModuleSet::getLLVMModuleSet();
     auto* pag = PAG::getPAG();
@@ -213,14 +212,6 @@ std::string targetTriple(const CallICFGNode* node)
     const auto* call = instruction(node);
     if (!call) return {};
     return LLVMUtil::getTargetTriple(call->getModule()).str();
-}
-
-unsigned wideCharacterBytes(const CallICFGNode* node)
-{
-    const auto* call = instruction(node);
-    if (!call) return 0;
-    const auto* module = call->getModule();
-    return llvm::TargetLibraryInfoImpl(LLVMUtil::getTargetTriple(module)).getWCharSize(*module);
 }
 
 bool localEntryContext(const CallICFGNode* node, std::string& otherCallee, unsigned& otherArity,

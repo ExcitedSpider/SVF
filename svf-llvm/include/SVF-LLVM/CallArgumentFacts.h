@@ -10,7 +10,7 @@ class CallICFGNode;
 class BaseObjVar;
 
 /// Definitive byte initializers of immutable, local global integer arrays
-/// whose elements occupy elementBytes bytes without padding.
+/// whose elements occupy elementBytes bytes without padding (1 or 4).
 /// Each entry pairs the base object with all its initialized bytes,
 /// including zero bytes. Globals with unavailable contents are omitted.
 std::vector<std::pair<const BaseObjVar*, std::string>> immutableObjectBytes(unsigned elementBytes);
@@ -32,8 +32,6 @@ const BaseObjVar* privateArgumentObject(const CallICFGNode* call, unsigned index
 /// pointer fixed parameters and an i32 result; zero otherwise.
 unsigned variadicPointerPrefix(const CallICFGNode* call);
 std::string targetTriple(const CallICFGNode* call);
-/// The module's wchar_t width in bytes, or zero if unavailable.
-unsigned wideCharacterBytes(const CallICFGNode* call);
 
 /// Name of the external pointer object directly loaded as an argument.
 std::string loadedExternalPointer(const CallICFGNode* call, unsigned index);
