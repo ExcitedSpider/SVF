@@ -1,11 +1,18 @@
 #pragma once
 
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace SVF
 {
 class CallICFGNode;
 class BaseObjVar;
+
+/// Definitive byte initializers of immutable, local global i8 arrays.
+/// Each entry pairs the base object with all its initialized bytes,
+/// including zero bytes. Globals with unavailable contents are omitted.
+std::vector<std::pair<const BaseObjVar*, std::string>> immutableObjectBytes();
 
 namespace CallArgumentFacts
 {

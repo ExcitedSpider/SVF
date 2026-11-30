@@ -8,6 +8,40 @@
 #include "llvm/IR/CFG.h"
 #include "llvm/IR/IntrinsicInst.h"
 
+namespace SVF
+{
+namespace
+{
+std::string immutableBytes(const llvm::GlobalVariable* global)
+{
+    if (!global || !global->isConstant() || !global->hasLocalLinkage() ||
+        global->isThreadLocal() || !global->hasDefinitiveInitializer()) return {};
+    const auto* array = llvm::dyn_cast<llvm::ArrayType>(global->getValueType());
+    if (!array || !array->getElementType()->isIntegerTy(8)) return {};
+    const auto* initializer = global->getInitializer();
+    if (const auto* data = llvm::dyn_cast<llvm::ConstantDataArray>(initializer))
+        return data->getAsString().str();
+    if (llvm::isa<llvm::ConstantAggregateZero>(initializer))
+        return std::string(array->getNumElements(), '\0');
+    return {};
+}
+}
+
+std::vector<std::pair<const BaseObjVar*, std::string>> immutableObjectBytes()
+{
+    std::vector<std::pair<const BaseObjVar*, std::string>> objects;
+    auto* modules = LLVMModuleSet::getLLVMModuleSet();
+    auto* pag = PAG::getPAG();
+    for (const auto& symbol : modules->objSyms())
+    {
+        auto bytes = immutableBytes(llvm::dyn_cast<llvm::GlobalVariable>(symbol.first));
+        if (!bytes.empty())
+            objects.emplace_back(pag->getBaseObjVar(symbol.second), std::move(bytes));
+    }
+    return objects;
+}
+}
+
 namespace SVF::CallArgumentFacts
 {
 namespace
@@ -64,14 +98,9 @@ const llvm::AllocaInst* localObject(const llvm::Value* value)
 
 std::string constantString(const CallICFGNode* node, unsigned index)
 {
-    const auto* global = llvm::dyn_cast_or_null<llvm::GlobalVariable>(argument(node, index));
-    if (!global || !global->isConstant() || !global->hasLocalLinkage() ||
-        !global->hasDefinitiveInitializer()) return {};
-    const auto* data = llvm::dyn_cast<llvm::ConstantDataArray>(global->getInitializer());
-    if (!data || !data->isString()) return {};
-    auto bytes = data->getAsString();
+    auto bytes = immutableBytes(llvm::dyn_cast_or_null<llvm::GlobalVariable>(argument(node, index)));
     auto end = bytes.find('\0');
-    return end == llvm::StringRef::npos ? std::string{} : bytes.take_front(end + 1).str();
+    return end == std::string::npos ? std::string{} : bytes.substr(0, end + 1);
 }
 
 std::string declaredInteger(const CallICFGNode* node, unsigned index)
