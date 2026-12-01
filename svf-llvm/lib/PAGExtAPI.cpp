@@ -472,6 +472,31 @@ void PAGBuilder::handleExtCall(const CallBase* cs, const Function* callee)
 {
     const CallICFGNode *callICFGNode = llvmModuleSet()->getCallICFGNode(cs);
 
+    const auto addCharacterLoads = [&](const Value* arg)
+    {
+        std::vector<AccessPath> fields;
+        const Type* type = getBaseTypeAndFlattenedFields(arg, fields, nullptr);
+        for (const AccessPath& field : fields)
+        {
+            const SVFType* elementType = pag->getFlatternedElemType(
+                                             llvmModuleSet()->getSVFType(type),
+                                             field.getConstantStructFldIdx());
+            NodeID address = getGepValVar(arg, field, elementType);
+            addLoadEdge(address, pag->addDummyValNode());
+        }
+    };
+
+    if (const FunObjVar* extFun = callICFGNode->getCalledFunction())
+    {
+        for (const auto& annotation : ExtAPI::getExtAPI()->getExtFuncAnnotations(extFun))
+        {
+            u32_t index = 0;
+            if (parseScanfFormatArg(annotation, index) && index < cs->arg_size() &&
+                    cs->getArgOperand(index)->getType()->isPointerTy())
+                addCharacterLoads(cs->getArgOperand(index));
+        }
+    }
+
     if (hasNondetArgStoreAtExtCall(callICFGNode))
     {
         handleNondetArgStoreAtExtCall(cs, callICFGNode);
@@ -531,17 +556,7 @@ void PAGBuilder::handleExtCall(const CallBase* cs, const Function* callee)
         // strlen(p) and wcslen(p) read characters, not just p's address.
         // For char s[4]="ABC", represent reads of s[0..3] so a write
         // to s[1] in a callee can reach this call through the SVFG.
-        std::vector<AccessPath> fields;
-        const Value* arg = cs->getArgOperand(0);
-        const Type* type = getBaseTypeAndFlattenedFields(arg, fields, nullptr);
-        for (const AccessPath& field : fields)
-        {
-            const SVFType* elementType = pag->getFlatternedElemType(
-                                             llvmModuleSet()->getSVFType(type),
-                                             field.getConstantStructFldIdx());
-            NodeID address = getGepValVar(arg, field, elementType);
-            addLoadEdge(address, pag->addDummyValNode());
-        }
+        addCharacterLoads(cs->getArgOperand(0));
     }
     else if(LLVMUtil::isMemsetExtFun(callee))
     {
