@@ -334,16 +334,15 @@ AddressValue AbstractInterpretation::getGepObjAddrs(const ICFGNode* node,
     const APOffset fieldLimit = Options::MaxFieldLimit();
     APOffset lb = unknownOffset ? 0 : std::min(offset.lb().getIntNumeral(), fieldLimit);
     APOffset ub = unknownOffset ? fieldLimit : std::min(offset.ub().getIntNumeral(), fieldLimit);
-    for (APOffset i = lb; i <= ub; i++)
+    for (const auto& addr : getAbsValue(pointer, node).getAddrs())
     {
-        const AbstractValue& addrs = getAbsValue(pointer, node);
-        for (const auto& addr : addrs.getAddrs())
+        // Only live backing objects have fields to materialize.
+        if (AbstractState::isNullOrBlackHoleAddr(addr) || as.isFreedMem(addr))
+            continue;
+        s64_t baseObj = as.getIDFromAddr(addr);
+        assert(SVFUtil::isa<ObjVar>(pag->getSVFVar(baseObj)) && "Fail to get the base object address!");
+        for (APOffset i = lb; i <= ub; i++)
         {
-            // Null and black-hole addresses have no backing object.
-            if (AbstractState::isNullOrBlackHoleAddr(addr))
-                continue;
-            s64_t baseObj = as.getIDFromAddr(addr);
-            assert(SVFUtil::isa<ObjVar>(pag->getSVFVar(baseObj)) && "Fail to get the base object address!");
             NodeID gepObj = pag->getGepObjVar(baseObj, i);
             as[gepObj] = AddressValue(AbstractState::getVirtualMemAddress(gepObj));
             gepAddrs.insert(AbstractState::getVirtualMemAddress(gepObj));
