@@ -412,6 +412,20 @@ void PAGBuilder::addComplexConsForExt(Value *D, Value *S, const Value* szValue)
     }
 }
 
+void PAGBuilder::addCharacterLoads(const Value* arg)
+{
+    std::vector<AccessPath> fields;
+    const Type* type = getBaseTypeAndFlattenedFields(arg, fields, nullptr);
+    for (const AccessPath& field : fields)
+    {
+        const SVFType* elementType = pag->getFlatternedElemType(
+                                         llvmModuleSet()->getSVFType(type),
+                                         field.getConstantStructFldIdx());
+        NodeID address = getGepValVar(arg, field, elementType);
+        addLoadEdge(address, pag->addDummyValNode());
+    }
+}
+
 void PAGBuilder::handleNondetArgStoreAtExtCall(const CallBase* cs, const CallICFGNode* callICFGNode)
 {
     Set<u32_t> storeTopArgs;
@@ -427,6 +441,7 @@ void PAGBuilder::handleNondetArgStoreAtExtCall(const CallBase* cs, const CallICF
             {
                 if (annotatedFormatArg < cs->arg_size())
                 {
+                    addCharacterLoads(cs->getArgOperand(annotatedFormatArg));
                     src = pag->getBlkPtr();
                     if (!scanfMayStorePointer(cs, annotatedFormatArg))
                     {
@@ -471,31 +486,6 @@ void PAGBuilder::handleNondetArgStoreAtExtCall(const CallBase* cs, const CallICF
 void PAGBuilder::handleExtCall(const CallBase* cs, const Function* callee)
 {
     const CallICFGNode *callICFGNode = llvmModuleSet()->getCallICFGNode(cs);
-
-    const auto addCharacterLoads = [&](const Value* arg)
-    {
-        std::vector<AccessPath> fields;
-        const Type* type = getBaseTypeAndFlattenedFields(arg, fields, nullptr);
-        for (const AccessPath& field : fields)
-        {
-            const SVFType* elementType = pag->getFlatternedElemType(
-                                             llvmModuleSet()->getSVFType(type),
-                                             field.getConstantStructFldIdx());
-            NodeID address = getGepValVar(arg, field, elementType);
-            addLoadEdge(address, pag->addDummyValNode());
-        }
-    };
-
-    if (const FunObjVar* extFun = callICFGNode->getCalledFunction())
-    {
-        for (const auto& annotation : ExtAPI::getExtAPI()->getExtFuncAnnotations(extFun))
-        {
-            u32_t index = 0;
-            if (parseScanfFormatArg(annotation, index) && index < cs->arg_size() &&
-                    cs->getArgOperand(index)->getType()->isPointerTy())
-                addCharacterLoads(cs->getArgOperand(index));
-        }
-    }
 
     if (hasNondetArgStoreAtExtCall(callICFGNode))
     {
