@@ -1054,7 +1054,30 @@ void AbstractInterpretation::updateStateOnGep(const GepStmt *gep)
 {
     const ICFGNode* node = gep->getICFGNode();
     IntervalValue offsetPair = getGepElementIndex(gep);
-    AddressValue gepAddrs = getGepObjAddrs(node, SVFUtil::cast<ValVar>(gep->getRHSVar()), offsetPair);
+    const auto* base = SVFUtil::cast<ValVar>(gep->getRHSVar());
+    AddressValue gepAddrs = getGepObjAddrs(node, base, offsetPair);
+    const AbstractState& as = getAbsState(node);
+    for (auto addr : getAbsValue(base, node).getAddrs())
+    {
+        if (AbstractState::isBlackHoleObjAddr(addr))
+            gepAddrs.insert(addr);
+        else if (AbstractState::isNullMem(addr) || as.isFreedMem(addr))
+        {
+            // A flattened field index can be zero for a nonzero byte offset.
+            // Synthetic GEPs without type information and dynamic offsets
+            // can represent either zero or nonzero displacement.
+            const auto& indices = gep->getOffsetVarAndGepTypePairVec();
+            IntervalValue bytes = IntervalValue::top();
+            if (gep->isConstantOffset() && !indices.empty() &&
+                    std::all_of(indices.begin(), indices.end(),
+                                [](const auto& index) { return index.second != nullptr; }))
+                bytes = getGepByteOffset(gep);
+            if (bytes.contains(0) || as.isFreedMem(addr))
+                gepAddrs.insert(addr);
+            if (!bytes.is_zero())
+                gepAddrs.insert(BlackHoleObjAddr);
+        }
+    }
     updateAbsValue(gep->getLHSVar(), gepAddrs, node);
 }
 
