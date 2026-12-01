@@ -9,10 +9,6 @@ class BaseObjVar;
 
 namespace CallArgumentFacts
 {
-/// Bytes up to and including the first NUL in a definitive, immutable i8
-/// array passed by its base address. Empty means no such string is known.
-std::string constantString(const CallICFGNode* call, unsigned index);
-
 /// Unqualified C basic type of a directly declared automatic integer.
 /// Empty for missing, ambiguous or unsupported declaration metadata.
 std::string declaredInteger(const CallICFGNode* call, unsigned index);
