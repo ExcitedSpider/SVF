@@ -412,6 +412,20 @@ void PAGBuilder::addComplexConsForExt(Value *D, Value *S, const Value* szValue)
     }
 }
 
+void PAGBuilder::addCharacterLoads(const Value* arg)
+{
+    std::vector<AccessPath> fields;
+    const Type* type = getBaseTypeAndFlattenedFields(arg, fields, nullptr);
+    for (const AccessPath& field : fields)
+    {
+        const SVFType* elementType = pag->getFlatternedElemType(
+                                         llvmModuleSet()->getSVFType(type),
+                                         field.getConstantStructFldIdx());
+        NodeID address = getGepValVar(arg, field, elementType);
+        addLoadEdge(address, pag->addDummyValNode());
+    }
+}
+
 void PAGBuilder::handleNondetArgStoreAtExtCall(const CallBase* cs, const CallICFGNode* callICFGNode)
 {
     Set<u32_t> storeTopArgs;
@@ -427,6 +441,7 @@ void PAGBuilder::handleNondetArgStoreAtExtCall(const CallBase* cs, const CallICF
             {
                 if (annotatedFormatArg < cs->arg_size())
                 {
+                    addCharacterLoads(cs->getArgOperand(annotatedFormatArg));
                     src = pag->getBlkPtr();
                     if (!scanfMayStorePointer(cs, annotatedFormatArg))
                     {
@@ -531,17 +546,7 @@ void PAGBuilder::handleExtCall(const CallBase* cs, const Function* callee)
         // strlen(p) and wcslen(p) read characters, not just p's address.
         // For char s[4]="ABC", represent reads of s[0..3] so a write
         // to s[1] in a callee can reach this call through the SVFG.
-        std::vector<AccessPath> fields;
-        const Value* arg = cs->getArgOperand(0);
-        const Type* type = getBaseTypeAndFlattenedFields(arg, fields, nullptr);
-        for (const AccessPath& field : fields)
-        {
-            const SVFType* elementType = pag->getFlatternedElemType(
-                                             llvmModuleSet()->getSVFType(type),
-                                             field.getConstantStructFldIdx());
-            NodeID address = getGepValVar(arg, field, elementType);
-            addLoadEdge(address, pag->addDummyValNode());
-        }
+        addCharacterLoads(cs->getArgOperand(0));
     }
     else if(LLVMUtil::isMemsetExtFun(callee))
     {
