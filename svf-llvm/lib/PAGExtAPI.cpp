@@ -520,9 +520,19 @@ void PAGBuilder::handleExtCall(const CallBase* cs, const Function* callee)
     else if (llvmModuleSet()->hasExtFuncAnnotation(callee, "STRCAT") ||
              llvmModuleSet()->hasExtFuncAnnotation(callee, "STRCPY"))
     {
-        // strcpy/strcat: add only ret = dst. Unlike the memcpy branch below, add no
-        // field copies (addComplexConsForExt), because the copied range depends on
-        // the string contents. AbsExtAPI's strcpy/strcat handlers write dst.
+        // strcpy/strcat write an unknown number of destination bytes, so
+        // store an unknown value through every field of the destination,
+        // as the memset branch below stores its value.
+        const Value* arg = cs->getArgOperand(0);
+        std::vector<AccessPath> fields;
+        const Type* type = getBaseTypeAndFlattenedFields(arg, fields, nullptr);
+        for (const AccessPath& field : fields)
+        {
+            const SVFType* elementType = pag->getFlatternedElemType(
+                                             llvmModuleSet()->getSVFType(type),
+                                             field.getConstantStructFldIdx());
+            addStoreEdge(pag->getBlkPtr(), getGepValVar(arg, field, elementType));
+        }
         if(SVFUtil::isa<PointerType>(cs->getType()))
             addCopyEdge(getValueNode(cs->getArgOperand(0)), getValueNode(cs), CopyStmt::COPYVAL);
     }
