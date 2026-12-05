@@ -496,6 +496,22 @@ void PAGBuilder::handleExtCall(const CallBase* cs, const Function* callee)
         NodeID val = llvmModuleSet()->getValueNode(cs);
         NodeID obj = llvmModuleSet()->getObjectNode(cs);
         addAddrWithHeapSz(obj, val, cs);
+        if (llvmModuleSet()->hasExtFuncAnnotation(callee, "ZERO_FILL_RET"))
+        {
+            // calloc returns zero-filled memory: store the byte 0 through every
+            // field of the new object, as the memset branch below stores its value.
+            // The symbol table collected this constant for the call.
+            NodeID zero = getValueNode(ConstantInt::get(Type::getInt8Ty(cs->getContext()), 0));
+            std::vector<AccessPath> fields;
+            const Type* type = getBaseTypeAndFlattenedFields(cs, fields, nullptr);
+            for (const AccessPath& field : fields)
+            {
+                const SVFType* elementType = pag->getFlatternedElemType(
+                                                 llvmModuleSet()->getSVFType(type),
+                                                 field.getConstantStructFldIdx());
+                addStoreEdge(zero, getGepValVar(cs, field, elementType));
+            }
+        }
     }
     else if (isHeapAllocExtCallViaArg(callICFGNode))
     {
