@@ -858,6 +858,12 @@ char *wcscpy(wchar_t* dest, const wchar_t* src) {
     return NULL;
 }
 
+__attribute__((annotate("STRCPY")))
+wchar_t *wcsncpy(wchar_t *dest, const wchar_t *src, size_t n)
+{
+    return NULL;
+}
+
 __attribute__((annotate("MEMCPY")))
 unsigned long iconv(void* cd, char **__restrict inbuf, unsigned long *__restrict inbytesleft, char **__restrict outbuf, unsigned long *__restrict outbytesleft)
 {
