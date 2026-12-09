@@ -23,6 +23,7 @@
         STORE_TOP:Argi+,   // store nondeterministic top values through argument i and following arguments
         SCANF:FormatArgi,  // argument i is a scanf-style format string; if it cannot write an address,
                            // the STORE_TOP outputs get an unknown non-pointer value instead of a black-hole pointer
+        RETURN_ARG0,       // returns its pointer argument 0 and has no other effect
 */
 __attribute__((annotate("ALLOC_HEAP_RET"), annotate("AllocSize:Arg0")))
 void *malloc(unsigned long size)
@@ -1013,6 +1014,14 @@ char *strstr(const char *haystack, const char *needle)
 char *tmpnam_r(char *s)
 {
     return s;
+}
+
+// Returns the address of thread-local variable p in the calling thread, which is
+// p itself when one thread runs. Matches llvm.threadlocal.address.p0.
+__attribute__((annotate("RETURN_ARG0")))
+void *llvm_threadlocal_address_p0(void *p)
+{
+    return p;
 }
 
 int isalnum(int character)
