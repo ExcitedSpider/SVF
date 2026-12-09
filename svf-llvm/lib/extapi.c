@@ -14,6 +14,7 @@
         ALLOC_HEAP_RET,    // returns a pointer to a newly allocated heap object
         ALLOC_HEAP_ARGi    // stores a pointer to an allocated object in *argi
         ALLOC_STACK_RET,   // returns a pointer to a newly allocated stack object
+        ZERO_FILL_RET,     // with ALLOC_HEAP_RET: every byte of the returned object is 0
         REALLOC_HEAP_RET,  
         MEMSET,            // memcpy() operations
         MEMCPY,            // memset() operations
@@ -22,6 +23,7 @@
         STORE_TOP:Argi+,   // store nondeterministic top values through argument i and following arguments
         SCANF:FormatArgi,  // argument i is a scanf-style format string; if it cannot write an address,
                            // the STORE_TOP outputs get an unknown non-pointer value instead of a black-hole pointer
+        RETURN_ARG0,       // returns its pointer argument 0 and has no other effect
 */
 __attribute__((annotate("ALLOC_HEAP_RET"), annotate("AllocSize:Arg0")))
 void *malloc(unsigned long size)
@@ -101,7 +103,7 @@ void *tmpvoid64(void)
     return NULL;
 }
 
-__attribute__((annotate("ALLOC_HEAP_RET"), annotate("AllocSize:Arg0*Arg1")))
+__attribute__((annotate("ALLOC_HEAP_RET"), annotate("AllocSize:Arg0*Arg1"), annotate("ZERO_FILL_RET")))
 void *calloc(unsigned long nitems, unsigned long size)
 {
     return NULL;
@@ -857,6 +859,12 @@ char *wcscpy(wchar_t* dest, const wchar_t* src) {
     return NULL;
 }
 
+__attribute__((annotate("STRCPY")))
+wchar_t *wcsncpy(wchar_t *dest, const wchar_t *src, size_t n)
+{
+    return NULL;
+}
+
 __attribute__((annotate("MEMCPY")))
 unsigned long iconv(void* cd, char **__restrict inbuf, unsigned long *__restrict inbytesleft, char **__restrict outbuf, unsigned long *__restrict outbytesleft)
 {
@@ -1006,6 +1014,14 @@ char *strstr(const char *haystack, const char *needle)
 char *tmpnam_r(char *s)
 {
     return s;
+}
+
+// Returns the address of thread-local variable p in the calling thread, which is
+// p itself when one thread runs. Matches llvm.threadlocal.address.p0.
+__attribute__((annotate("RETURN_ARG0")))
+void *llvm_threadlocal_address_p0(void *p)
+{
+    return p;
 }
 
 int isalnum(int character)

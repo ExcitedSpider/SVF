@@ -412,6 +412,20 @@ void PAGBuilder::addComplexConsForExt(Value *D, Value *S, const Value* szValue)
     }
 }
 
+void PAGBuilder::addCharacterLoads(const Value* arg, const Value* count)
+{
+    std::vector<AccessPath> fields;
+    const Type* type = getBaseTypeAndFlattenedFields(arg, fields, count);
+    for (const AccessPath& field : fields)
+    {
+        const SVFType* elementType = pag->getFlatternedElemType(
+                                         llvmModuleSet()->getSVFType(type),
+                                         field.getConstantStructFldIdx());
+        NodeID address = getGepValVar(arg, field, elementType);
+        addLoadEdge(address, pag->addDummyValNode());
+    }
+}
+
 void PAGBuilder::handleNondetArgStoreAtExtCall(const CallBase* cs, const CallICFGNode* callICFGNode)
 {
     Set<u32_t> storeTopArgs;
@@ -427,6 +441,7 @@ void PAGBuilder::handleNondetArgStoreAtExtCall(const CallBase* cs, const CallICF
             {
                 if (annotatedFormatArg < cs->arg_size())
                 {
+                    addCharacterLoads(cs->getArgOperand(annotatedFormatArg));
                     src = pag->getBlkPtr();
                     if (!scanfMayStorePointer(cs, annotatedFormatArg))
                     {
@@ -481,6 +496,22 @@ void PAGBuilder::handleExtCall(const CallBase* cs, const Function* callee)
         NodeID val = llvmModuleSet()->getValueNode(cs);
         NodeID obj = llvmModuleSet()->getObjectNode(cs);
         addAddrWithHeapSz(obj, val, cs);
+        if (llvmModuleSet()->hasExtFuncAnnotation(callee, "ZERO_FILL_RET"))
+        {
+            // calloc returns zero-filled memory: store the byte 0 through every
+            // field of the new object, as the memset branch below stores its value.
+            // The symbol table collected this constant for the call.
+            NodeID zero = getValueNode(ConstantInt::get(Type::getInt8Ty(cs->getContext()), 0));
+            std::vector<AccessPath> fields;
+            const Type* type = getBaseTypeAndFlattenedFields(cs, fields, nullptr);
+            for (const AccessPath& field : fields)
+            {
+                const SVFType* elementType = pag->getFlatternedElemType(
+                                                 llvmModuleSet()->getSVFType(type),
+                                                 field.getConstantStructFldIdx());
+                addStoreEdge(zero, getGepValVar(cs, field, elementType));
+            }
+        }
     }
     else if (isHeapAllocExtCallViaArg(callICFGNode))
     {
@@ -505,9 +536,42 @@ void PAGBuilder::handleExtCall(const CallBase* cs, const Function* callee)
     else if (llvmModuleSet()->hasExtFuncAnnotation(callee, "STRCAT") ||
              llvmModuleSet()->hasExtFuncAnnotation(callee, "STRCPY"))
     {
-        // strcpy/strcat: add only ret = dst. Unlike the memcpy branch below, add no
-        // field copies (addComplexConsForExt), because the copied range depends on
-        // the string contents. AbsExtAPI's strcpy/strcat handlers write dst.
+        // strcpy/strcat write an unknown number of destination bytes, so
+        // store an unknown value through every field of the destination,
+        // as the memset branch below stores its value.
+        // wcsncpy counts wide elements. Read possible source characters and
+        // model destination padding even when the source object is shorter.
+        const Value* arg = cs->getArgOperand(0);
+        const Value* dstCount = nullptr;
+        if (callee->getName() == "wcsncpy" && cs->arg_size() == 3)
+        {
+            const auto* count = SVFUtil::dyn_cast<ConstantInt>(cs->getArgOperand(2));
+            const auto* width = llvm::mdconst::dyn_extract_or_null<ConstantInt>(
+                                    cs->getModule()->getModuleFlag("wchar_size"));
+            // A flattened field is one wchar_t only for a matching layout.
+            // With opaque or byte storage retain all modeled fields.
+            auto fieldCount = [&](const Value* ptr) -> const Value*
+            {
+                if (!count || count->isZero())
+                    return count;
+                const Type* type = llvmModuleSet()->getTypeInference()->inferObjType(getBaseValueForExtArg(ptr));
+                if (const auto* array = SVFUtil::dyn_cast<ArrayType>(type))
+                    type = array->getElementType();
+                return width && type->isIntegerTy(width->getZExtValue() * 8) ? count : nullptr;
+            };
+            const Value* src = cs->getArgOperand(1);
+            addCharacterLoads(src, fieldCount(src));
+            dstCount = fieldCount(arg);
+        }
+        std::vector<AccessPath> fields;
+        const Type* type = getBaseTypeAndFlattenedFields(arg, fields, dstCount);
+        for (const AccessPath& field : fields)
+        {
+            const SVFType* elementType = pag->getFlatternedElemType(
+                                             llvmModuleSet()->getSVFType(type),
+                                             field.getConstantStructFldIdx());
+            addStoreEdge(pag->getBlkPtr(), getGepValVar(arg, field, elementType));
+        }
         if(SVFUtil::isa<PointerType>(cs->getType()))
             addCopyEdge(getValueNode(cs->getArgOperand(0)), getValueNode(cs), CopyStmt::COPYVAL);
     }
@@ -531,17 +595,7 @@ void PAGBuilder::handleExtCall(const CallBase* cs, const Function* callee)
         // strlen(p) and wcslen(p) read characters, not just p's address.
         // For char s[4]="ABC", represent reads of s[0..3] so a write
         // to s[1] in a callee can reach this call through the SVFG.
-        std::vector<AccessPath> fields;
-        const Value* arg = cs->getArgOperand(0);
-        const Type* type = getBaseTypeAndFlattenedFields(arg, fields, nullptr);
-        for (const AccessPath& field : fields)
-        {
-            const SVFType* elementType = pag->getFlatternedElemType(
-                                             llvmModuleSet()->getSVFType(type),
-                                             field.getConstantStructFldIdx());
-            NodeID address = getGepValVar(arg, field, elementType);
-            addLoadEdge(address, pag->addDummyValNode());
-        }
+        addCharacterLoads(cs->getArgOperand(0));
     }
     else if(LLVMUtil::isMemsetExtFun(callee))
     {
@@ -560,6 +614,13 @@ void PAGBuilder::handleExtCall(const CallBase* cs, const Function* callee)
             addStoreEdge(getValueNode(cs->getArgOperand(1)),dField);
         }
         if(SVFUtil::isa<PointerType>(cs->getType()))
+            addCopyEdge(getValueNode(cs->getArgOperand(0)), getValueNode(cs), CopyStmt::COPYVAL);
+    }
+    else if (llvmModuleSet()->hasExtFuncAnnotation(callee, "RETURN_ARG0"))
+    {
+        // The result is argument 0, e.g. llvm.threadlocal.address(p) == p in one thread.
+        if (cs->arg_size() >= 1 && cs->getArgOperand(0)->getType()->isPointerTy() &&
+                SVFUtil::isa<PointerType>(cs->getType()))
             addCopyEdge(getValueNode(cs->getArgOperand(0)), getValueNode(cs), CopyStmt::COPYVAL);
     }
     else if(callee->getName().compare("dlsym") == 0)
