@@ -616,6 +616,13 @@ void PAGBuilder::handleExtCall(const CallBase* cs, const Function* callee)
         if(SVFUtil::isa<PointerType>(cs->getType()))
             addCopyEdge(getValueNode(cs->getArgOperand(0)), getValueNode(cs), CopyStmt::COPYVAL);
     }
+    else if (llvmModuleSet()->hasExtFuncAnnotation(callee, "RETURN_ARG0"))
+    {
+        // The result is argument 0, e.g. llvm.threadlocal.address(p) == p in one thread.
+        if (cs->arg_size() >= 1 && cs->getArgOperand(0)->getType()->isPointerTy() &&
+                SVFUtil::isa<PointerType>(cs->getType()))
+            addCopyEdge(getValueNode(cs->getArgOperand(0)), getValueNode(cs), CopyStmt::COPYVAL);
+    }
     else if(callee->getName().compare("dlsym") == 0)
     {
         /*
