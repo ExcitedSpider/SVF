@@ -604,8 +604,38 @@ void PAGBuilder::handleExtCall(const CallBase* cs, const Function* callee)
     }
     else if (cs->arg_size() >= 3 && llvmModuleSet()->hasExtFuncAnnotation(callee, "BOUNDED_PRINTF"))
     {
+        // A typeless ExtAPI offset is in bytes. Retain the array type on
+        // element indices so wide field 1 addresses the second wchar_t.
+        auto addressOfField = [&](const Value* arg, const Type* type, const AccessPath& field)
+        {
+            const SVFType* base = llvmModuleSet()->getSVFType(type);
+            const auto index = field.getConstantStructFldIdx();
+            const SVFType* element = pag->getFlatternedElemType(base, index);
+            const auto* array = SVFUtil::dyn_cast<ArrayType>(type);
+            if (!array || !array->getElementType()->isIntegerTy())
+                return getGepValVar(arg, field, element);
+            AccessPath path(index);
+            path.addOffsetVarAndGepTypePair(field.getIdxOperandPairVec().front().first, base);
+            return getGepValVar(arg, path, element);
+        };
+        auto readString = [&](const Value* arg)
+        {
+            std::vector<AccessPath> fields;
+            const Type* type = getBaseTypeAndFlattenedFields(arg, fields, nullptr);
+            for (const AccessPath& field : fields)
+                addLoadEdge(addressOfField(arg, type, field), pag->addDummyValNode());
+        };
         const Value* fmt = cs->getArgOperand(2);
-        addCharacterLoads(fmt);
+        readString(fmt);
+        // BlkPtr itself is shared. As for scanf, expose an integer value
+        // instead of storing that pointer. Each output may differ.
+        auto storeUnknown = [&](NodeID address, const SVFType* type)
+        {
+            NodeID value = pag->addValNode(NodeIDAllocator::get()->allocateValueId(), type, callICFGNode);
+            llvmModuleSet()->addToSVFVar2LLVMValueMap(cs, pag->getGNode(value));
+            addCopyEdge(pag->getBlkPtr(), value, CopyStmt::COPYVAL);
+            addStoreEdge(value, address);
+        };
         Set<u32_t> reads, writes;
         bool known = printfPointerEffects(fmt, reads, writes);
         for (u32_t i = 3; i < cs->arg_size(); ++i)
@@ -614,9 +644,13 @@ void PAGBuilder::handleExtCall(const CallBase* cs, const Function* callee)
             if (!arg->getType()->isPointerTy())
                 continue;
             if (!known || reads.count(i))
-                addCharacterLoads(arg);
+                readString(arg);
             if (!known || writes.count(i))
-                addStoreEdge(pag->getBlkPtr(), getValueNode(arg));
+            {
+                const Type* type = llvmModuleSet()->getTypeInference()->inferObjType(arg);
+                storeUnknown(getValueNode(arg), llvmModuleSet()->getSVFType(
+                                 type->isIntegerTy() ? type : cs->getType()));
+            }
         }
 
         // n includes the terminator. A zero bound still evaluates the format.
@@ -629,6 +663,8 @@ void PAGBuilder::handleExtCall(const CallBase* cs, const Function* callee)
             const auto* width = llvm::mdconst::dyn_extract_or_null<ConstantInt>(
                                     cs->getModule()->getModuleFlag("wchar_size"));
             const unsigned bytes = callee->getName() == "snprintf" ? 1 : (width ? width->getZExtValue() : 0);
+            const SVFType* character = llvmModuleSet()->getSVFType(
+                                           Type::getIntNTy(cs->getContext(), bytes ? bytes * 8 : 8));
             const auto* array = SVFUtil::dyn_cast<ArrayType>(type);
             const Type* element = array ? array->getElementType() : type;
             // For flat integer arrays compare in bytes, including wide
@@ -639,11 +675,10 @@ void PAGBuilder::handleExtCall(const CallBase* cs, const Function* callee)
                 auto index = field.getConstantStructFldIdx();
                 if (count && bytes && stride && uint64_t(index) * stride / bytes >= count->getZExtValue())
                     break;
-                const SVFType* elementType = pag->getFlatternedElemType(
-                                                 llvmModuleSet()->getSVFType(type), index);
-                addStoreEdge(pag->getBlkPtr(), getGepValVar(dst, field, elementType));
+                storeUnknown(addressOfField(dst, type, field), character);
             }
         }
+        addCopyEdge(pag->getBlkPtr(), getValueNode(cs), CopyStmt::COPYVAL);
     }
     else if (llvmModuleSet()->hasExtFuncAnnotation(callee, "STRCAT") ||
              llvmModuleSet()->hasExtFuncAnnotation(callee, "STRCPY"))
