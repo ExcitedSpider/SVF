@@ -159,6 +159,75 @@ bool scanfMayStorePointer(const CallBase* cs, u32_t formatArg)
     return false;
 }
 
+// Identify string reads and %n outputs. A pointer printed by %p is not
+// dereferenced. For an unavailable or unfamiliar format keep both effects.
+bool printfPointerEffects(const Value* fmt, Set<u32_t>& reads, Set<u32_t>& writes)
+{
+    const auto* global = SVFUtil::dyn_cast<GlobalVariable>(fmt);
+    if (!global || !global->isConstant() || !global->hasDefinitiveInitializer())
+        return false;
+    const auto* data = SVFUtil::dyn_cast<ConstantDataArray>(global->getInitializer());
+    if (!data || !data->getElementType()->isIntegerTy())
+        return false;
+
+    // Only ASCII characters participate in the conversion grammar.
+    std::string text;
+    for (unsigned i = 0; i < data->getNumElements(); ++i)
+    {
+        auto c = data->getElementAsInteger(i);
+        if (!c)
+            break;
+        text += c < 128 ? static_cast<char>(c) : '?';
+    }
+    llvm::StringRef format(text);
+    u32_t next = 3;
+    auto consumePosition = [&]() -> u32_t
+    {
+        auto rest = format;
+        u32_t position;
+        if (!rest.consumeInteger(10, position) && rest.consume_front("$"))
+        {
+            format = rest;
+            return position + 2;
+        }
+        return 0;
+    };
+    while (format.contains('%'))
+    {
+        format = format.drop_front(format.find('%') + 1);
+        if (format.consume_front("%"))
+            continue;
+        // An explicit position precedes flags. Otherwise '*' width and
+        // precision arguments precede the converted argument.
+        u32_t index = consumePosition();
+        format = format.ltrim("-+ #0'");
+        auto width = [&]()
+        {
+            if (format.consume_front("*"))
+            {
+                if (!consumePosition())
+                    ++next;
+            }
+            else
+                format = format.ltrim("0123456789");
+        };
+        width();
+        if (format.consume_front("."))
+            width();
+        format = format.ltrim("hljztL");
+        if (format.empty() || !llvm::StringRef("diouxXaAeEfFgGcCsSpn").contains(format.front()))
+            return false;
+        if (!index)
+            index = next++;
+        if (format.front() == 's' || format.front() == 'S')
+            reads.insert(index);
+        if (format.front() == 'n')
+            writes.insert(index);
+        format = format.drop_front();
+    }
+    return true;
+}
+
 bool hasNondetArgStoreAtExtCall(const CallICFGNode* callICFGNode)
 {
     const FunObjVar* extFun = callICFGNode->getCalledFunction();
@@ -531,6 +600,49 @@ void PAGBuilder::handleExtCall(const CallBase* cs, const Function* callee)
         else
         {
             writeWrnMsg("Arg receiving new object must be pointer type");
+        }
+    }
+    else if (cs->arg_size() >= 3 && llvmModuleSet()->hasExtFuncAnnotation(callee, "BOUNDED_PRINTF"))
+    {
+        const Value* fmt = cs->getArgOperand(2);
+        addCharacterLoads(fmt);
+        Set<u32_t> reads, writes;
+        bool known = printfPointerEffects(fmt, reads, writes);
+        for (u32_t i = 3; i < cs->arg_size(); ++i)
+        {
+            const Value* arg = cs->getArgOperand(i);
+            if (!arg->getType()->isPointerTy())
+                continue;
+            if (!known || reads.count(i))
+                addCharacterLoads(arg);
+            if (!known || writes.count(i))
+                addStoreEdge(pag->getBlkPtr(), getValueNode(arg));
+        }
+
+        // n includes the terminator. A zero bound still evaluates the format.
+        const Value* dst = cs->getArgOperand(0);
+        const auto* count = SVFUtil::dyn_cast<ConstantInt>(cs->getArgOperand(1));
+        if (!count || !count->isZero())
+        {
+            std::vector<AccessPath> fields;
+            const Type* type = getBaseTypeAndFlattenedFields(dst, fields, nullptr);
+            const auto* width = llvm::mdconst::dyn_extract_or_null<ConstantInt>(
+                                    cs->getModule()->getModuleFlag("wchar_size"));
+            const unsigned bytes = callee->getName() == "snprintf" ? 1 : (width ? width->getZExtValue() : 0);
+            const auto* array = SVFUtil::dyn_cast<ArrayType>(type);
+            const Type* element = array ? array->getElementType() : type;
+            // For flat integer arrays compare in bytes, including wide
+            // output into byte storage. Retain all fields for opaque layouts.
+            const unsigned stride = element->isIntegerTy() ? element->getIntegerBitWidth() / 8 : 0;
+            for (const AccessPath& field : fields)
+            {
+                auto index = field.getConstantStructFldIdx();
+                if (count && bytes && stride && uint64_t(index) * stride / bytes >= count->getZExtValue())
+                    break;
+                const SVFType* elementType = pag->getFlatternedElemType(
+                                                 llvmModuleSet()->getSVFType(type), index);
+                addStoreEdge(pag->getBlkPtr(), getGepValVar(dst, field, elementType));
+            }
         }
     }
     else if (llvmModuleSet()->hasExtFuncAnnotation(callee, "STRCAT") ||
