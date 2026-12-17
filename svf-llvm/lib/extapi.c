@@ -19,6 +19,7 @@
         MEMSET,            // memcpy() operations
         MEMCPY,            // memset() operations
         STRLEN,            // reads modeled fields of argument 0; clients compute the length
+        BOUNDED_PRINTF,    // reads format and string inputs, writes bounded output and %n
         OVERWRITE,         // svf function overwrite app function
         STORE_TOP:Argi+,   // store nondeterministic top values through argument i and following arguments
         SCANF:FormatArgi,  // argument i is a scanf-style format string; if it cannot write an address,
@@ -857,6 +858,18 @@ char *strncpy(char *dest, const char *src, unsigned long n)
 __attribute__((annotate("STRCPY")))
 char *wcscpy(wchar_t* dest, const wchar_t* src) {
     return NULL;
+}
+
+__attribute__((annotate("BOUNDED_PRINTF")))
+int snprintf(char *dest, size_t n, const char *fmt, ...)
+{
+    return 0;
+}
+
+__attribute__((annotate("BOUNDED_PRINTF")))
+int swprintf(wchar_t *dest, size_t n, const wchar_t *fmt, ...)
+{
+    return 0;
 }
 
 __attribute__((annotate("STRCPY")))
