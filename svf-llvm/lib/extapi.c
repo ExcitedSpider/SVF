@@ -944,16 +944,20 @@ struct jpeg_error_mgr *jpeg_std_error(struct jpeg_error_mgr * a)
     return a;
 }
 
+// The line-input handler restricts STORE_TOP to the destination, excluding FILE.
+__attribute__((annotate("STORE_TOP:Arg0+")))
 char *fgets(char *str, int n, void *stream)
 {
     return str;
 }
 
+__attribute__((annotate("STORE_TOP:Arg0+")))
 char *fgets_unlocked(char *str, int n, void *stream)
 {
     return str;
 }
 
+__attribute__((annotate("STORE_TOP:Arg0+")))
 char* gets(char *str)
 {
     return str;

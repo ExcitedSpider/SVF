@@ -552,13 +552,61 @@ void PAGBuilder::handleNondetArgStoreAtExtCall(const CallBase* cs, const CallICF
     }
 }
 
+// Give each output its own integer definition. Storing BlkPtr directly
+// would let a consumer constrain different characters as one value.
+NodeID PAGBuilder::addUnknownInteger(const CallBase* cs, const SVFType* type)
+{
+    NodeID value = pag->addValNode(NodeIDAllocator::get()->allocateValueId(), type,
+                                   llvmModuleSet()->getCallICFGNode(cs));
+    llvmModuleSet()->addToSVFVar2LLVMValueMap(cs, pag->getGNode(value));
+    addCopyEdge(pag->getBlkPtr(), value, CopyStmt::COPYVAL);
+    return value;
+}
+
+void PAGBuilder::handleLineInput(const CallBase* cs, const llvm::ConstantInt* count)
+{
+    const NodeID result = getValueNode(cs);
+    if (count && (count->isNegative() || count->isZero()))
+    {
+        addCopyEdge(pag->getNullPtr(), result, CopyStmt::COPYVAL);
+        return;
+    }
+
+    // n includes the terminator. For gets and runtime bounds keep every
+    // modeled field. As with fscanf, FILE internals are opaque.
+    const Value* dst = cs->getArgOperand(0);
+    std::vector<AccessPath> fields;
+    const Type* type = getBaseTypeAndFlattenedFields(dst, fields, count);
+    const SVFType* base = llvmModuleSet()->getSVFType(type);
+    for (const AccessPath& field : fields)
+    {
+        const SVFType* element = pag->getFlatternedElemType(base, field.getConstantStructFldIdx());
+        NodeID address = getGepValVar(dst, field, element);
+        addStoreEdge(addUnknownInteger(cs, SVFType::getSVFInt8Type()), address);
+    }
+
+    // Keep a single definition of the return value across success and failure.
+    NodeID success = addUnknownInteger(cs, llvmModuleSet()->getSVFType(Type::getInt1Ty(cs->getContext())));
+    NodeID selected = pag->addValNode(NodeIDAllocator::get()->allocateValueId(),
+                                      llvmModuleSet()->getSVFType(cs->getType()),
+                                      llvmModuleSet()->getCallICFGNode(cs));
+    llvmModuleSet()->addToSVFVar2LLVMValueMap(cs, pag->getGNode(selected));
+    addSelectStmt(selected, getValueNode(dst), pag->getNullPtr(), success);
+    addCopyEdge(selected, result, CopyStmt::COPYVAL);
+}
+
 void PAGBuilder::handleExtCall(const CallBase* cs, const Function* callee)
 {
     const CallICFGNode *callICFGNode = llvmModuleSet()->getCallICFGNode(cs);
 
     if (hasNondetArgStoreAtExtCall(callICFGNode))
     {
-        handleNondetArgStoreAtExtCall(cs, callICFGNode);
+        if (cs->arg_size() == 3 && (callee->getName() == "fgets" || callee->getName() == "fgets_unlocked"))
+            handleLineInput(cs, SVFUtil::dyn_cast<ConstantInt>(cs->getArgOperand(1)));
+        else if (cs->arg_size() == 1 && callee->getName() == "gets")
+            handleLineInput(cs, nullptr);
+        else
+            handleNondetArgStoreAtExtCall(cs, callICFGNode);
     }
     else if (isHeapAllocExtCallViaRet(callICFGNode))
     {
@@ -627,14 +675,9 @@ void PAGBuilder::handleExtCall(const CallBase* cs, const Function* callee)
         };
         const Value* fmt = cs->getArgOperand(2);
         readString(fmt);
-        // BlkPtr itself is shared. As for scanf, expose an integer value
-        // instead of storing that pointer. Each output may differ.
         auto storeUnknown = [&](NodeID address, const SVFType* type)
         {
-            NodeID value = pag->addValNode(NodeIDAllocator::get()->allocateValueId(), type, callICFGNode);
-            llvmModuleSet()->addToSVFVar2LLVMValueMap(cs, pag->getGNode(value));
-            addCopyEdge(pag->getBlkPtr(), value, CopyStmt::COPYVAL);
-            addStoreEdge(value, address);
+            addStoreEdge(addUnknownInteger(cs, type), address);
         };
         Set<u32_t> reads, writes;
         bool known = printfPointerEffects(fmt, reads, writes);
