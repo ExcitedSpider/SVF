@@ -156,7 +156,7 @@ const std::string BinaryOPStmt::toString() const
 {
     std::string str;
     std::stringstream rawstr(str);
-    rawstr << "BinaryOPStmt: [Var" << getResID() << " <-- (Var" << getOpVarID(0) << " opcode" << getOpcode() << " Var" << getOpVarID(1) << ")]\t";
+    rawstr << "BinaryOPStmt: [Var" << getResID() << " <-- (Var" << getOpVarID(0) << " opcode" << getOpcode() << (hasNoSignedWrap() ? " nsw" : "") << " Var" << getOpVarID(1) << ")]\t";
     if (Options::ShowPAGValue())
     {
         rawstr << "\n";
@@ -541,11 +541,11 @@ SelectStmt::SelectStmt(ValVar* s, const OPVars& opnds, const SVFVar* cond)
     assert(opnds.size() == 2 && "SelectStmt can only have two operands!");
 }
 
-BinaryOPStmt::BinaryOPStmt(ValVar* s, const OPVars& opnds, u32_t oc)
+BinaryOPStmt::BinaryOPStmt(ValVar* s, const OPVars& opnds, u32_t oc, bool nsw)
     : MultiOpndStmt(
           s, opnds,
           makeEdgeFlagWithAddionalOpnd(SVFStmt::BinaryOp, opnds.at(1))),
-      opcode(oc)
+      opcode(oc), noSignedWrap(nsw)
 {
     assert(opnds.size() == 2 && "BinaryOPStmt can only have two operands!");
 }

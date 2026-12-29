@@ -1127,6 +1127,7 @@ private:
     BinaryOPStmt(const BinaryOPStmt&);   ///< place holder
     void operator=(const BinaryOPStmt&); ///< place holder
     u32_t opcode;
+    bool noSignedWrap; ///< see hasNoSignedWrap()
 
 public:
     /// OpCode for BinaryOPStmt, enum value is same to llvm BinaryOperator (llvm/IR/Instruction.def)
@@ -1173,11 +1174,20 @@ public:
     //@}
 
     /// constructor
-    BinaryOPStmt(ValVar* res, const OPVars& opnds, u32_t oc);
+    BinaryOPStmt(ValVar* res, const OPVars& opnds, u32_t oc, bool nsw = false);
 
     u32_t getOpcode() const
     {
         return opcode;
+    }
+
+    /// Whether an Add, Sub, Mul or Shl has the flag nsw ("no signed wrap") in LLVM IR, i.e., its result is only defined
+    /// if it does not overflow as a signed integer. Clang sets it for the signed + - * of C and C++ (without -fwrapv).
+    /// Without the flag, the operation may be unsigned, or its sign is not known. LLVM's optimizations can drop the flag
+    /// or add it to unsigned operations, so it only tells the sign in C for modules that are not optimized (mem2reg is fine).
+    bool hasNoSignedWrap() const
+    {
+        return noSignedWrap;
     }
 
     virtual const std::string toString() const override;

@@ -191,7 +191,7 @@ void PAG::addCmpStmt(CmpStmt* edge, SVFVar* src, SVFVar* dst)
 /*!
  * Add Compare edge
  */
-BinaryOPStmt* PAG::addBinaryOPStmt(NodeID op1, NodeID op2, NodeID dst, u32_t opcode)
+BinaryOPStmt* PAG::addBinaryOPStmt(NodeID op1, NodeID op2, NodeID dst, u32_t opcode, bool nsw)
 {
     ValVar* op1Node = const_cast<ValVar*>(getValVar(op1));
     ValVar* op2Node = const_cast<ValVar*>(getValVar(op2));
@@ -201,7 +201,7 @@ BinaryOPStmt* PAG::addBinaryOPStmt(NodeID op1, NodeID op2, NodeID dst, u32_t opc
     else
     {
         std::vector<ValVar*> opnds = {op1Node, op2Node};
-        BinaryOPStmt* binaryOP = new BinaryOPStmt(dstNode, opnds, opcode);
+        BinaryOPStmt* binaryOP = new BinaryOPStmt(dstNode, opnds, opcode, nsw);
         addBinaryOPStmt(binaryOP,op1Node,dstNode);
         return binaryOP;
     }

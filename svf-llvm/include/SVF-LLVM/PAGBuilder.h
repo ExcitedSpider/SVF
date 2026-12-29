@@ -541,9 +541,9 @@ protected:
             setCurrentBBAndValueForPAGEdge(edge);
     }
     /// Add Copy edge
-    inline void addBinaryOPEdge(NodeID op1, NodeID op2, NodeID dst, u32_t opcode)
+    inline void addBinaryOPEdge(NodeID op1, NodeID op2, NodeID dst, u32_t opcode, bool nsw = false)
     {
-        if(BinaryOPStmt *edge = pag->addBinaryOPStmt(op1, op2, dst, opcode))
+        if(BinaryOPStmt *edge = pag->addBinaryOPStmt(op1, op2, dst, opcode, nsw))
             setCurrentBBAndValueForPAGEdge(edge);
     }
     /// Add Unary edge

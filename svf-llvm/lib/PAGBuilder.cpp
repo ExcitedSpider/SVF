@@ -1183,7 +1183,9 @@ void PAGBuilder::visitBinaryOperator(BinaryOperator &inst)
     Value* op2 = inst.getOperand(1);
     NodeID op2Node = getValueNode(op2);
     u32_t opcode = inst.getOpcode();
-    addBinaryOPEdge(op1Node, op2Node, dst, opcode);
+    // Only add, sub, mul and shl can have the flag
+    bool nsw = SVFUtil::isa<llvm::OverflowingBinaryOperator>(&inst) && inst.hasNoSignedWrap();
+    addBinaryOPEdge(op1Node, op2Node, dst, opcode, nsw);
 }
 
 /*!
