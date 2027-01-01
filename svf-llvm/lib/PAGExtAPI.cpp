@@ -159,6 +159,75 @@ bool scanfMayStorePointer(const CallBase* cs, u32_t formatArg)
     return false;
 }
 
+// Identify string reads and %n outputs. A pointer printed by %p is not
+// dereferenced. For an unavailable or unfamiliar format keep both effects.
+bool printfPointerEffects(const Value* fmt, Set<u32_t>& reads, Set<u32_t>& writes)
+{
+    const auto* global = SVFUtil::dyn_cast<GlobalVariable>(fmt);
+    if (!global || !global->isConstant() || !global->hasDefinitiveInitializer())
+        return false;
+    const auto* data = SVFUtil::dyn_cast<ConstantDataArray>(global->getInitializer());
+    if (!data || !data->getElementType()->isIntegerTy())
+        return false;
+
+    // Only ASCII characters participate in the conversion grammar.
+    std::string text;
+    for (unsigned i = 0; i < data->getNumElements(); ++i)
+    {
+        auto c = data->getElementAsInteger(i);
+        if (!c)
+            break;
+        text += c < 128 ? static_cast<char>(c) : '?';
+    }
+    llvm::StringRef format(text);
+    u32_t next = 3;
+    auto consumePosition = [&]() -> u32_t
+    {
+        auto rest = format;
+        u32_t position;
+        if (!rest.consumeInteger(10, position) && rest.consume_front("$"))
+        {
+            format = rest;
+            return position + 2;
+        }
+        return 0;
+    };
+    while (format.contains('%'))
+    {
+        format = format.drop_front(format.find('%') + 1);
+        if (format.consume_front("%"))
+            continue;
+        // An explicit position precedes flags. Otherwise '*' width and
+        // precision arguments precede the converted argument.
+        u32_t index = consumePosition();
+        format = format.ltrim("-+ #0'");
+        auto width = [&]()
+        {
+            if (format.consume_front("*"))
+            {
+                if (!consumePosition())
+                    ++next;
+            }
+            else
+                format = format.ltrim("0123456789");
+        };
+        width();
+        if (format.consume_front("."))
+            width();
+        format = format.ltrim("hljztL");
+        if (format.empty() || !llvm::StringRef("diouxXaAeEfFgGcCsSpn").contains(format.front()))
+            return false;
+        if (!index)
+            index = next++;
+        if (format.front() == 's' || format.front() == 'S')
+            reads.insert(index);
+        if (format.front() == 'n')
+            writes.insert(index);
+        format = format.drop_front();
+    }
+    return true;
+}
+
 bool hasNondetArgStoreAtExtCall(const CallICFGNode* callICFGNode)
 {
     const FunObjVar* extFun = callICFGNode->getCalledFunction();
@@ -412,6 +481,20 @@ void PAGBuilder::addComplexConsForExt(Value *D, Value *S, const Value* szValue)
     }
 }
 
+void PAGBuilder::addCharacterLoads(const Value* arg, const Value* count)
+{
+    std::vector<AccessPath> fields;
+    const Type* type = getBaseTypeAndFlattenedFields(arg, fields, count);
+    for (const AccessPath& field : fields)
+    {
+        const SVFType* elementType = pag->getFlatternedElemType(
+                                         llvmModuleSet()->getSVFType(type),
+                                         field.getConstantStructFldIdx());
+        NodeID address = getGepValVar(arg, field, elementType);
+        addLoadEdge(address, pag->addDummyValNode());
+    }
+}
+
 void PAGBuilder::handleNondetArgStoreAtExtCall(const CallBase* cs, const CallICFGNode* callICFGNode)
 {
     Set<u32_t> storeTopArgs;
@@ -427,6 +510,7 @@ void PAGBuilder::handleNondetArgStoreAtExtCall(const CallBase* cs, const CallICF
             {
                 if (annotatedFormatArg < cs->arg_size())
                 {
+                    addCharacterLoads(cs->getArgOperand(annotatedFormatArg));
                     src = pag->getBlkPtr();
                     if (!scanfMayStorePointer(cs, annotatedFormatArg))
                     {
@@ -468,19 +552,83 @@ void PAGBuilder::handleNondetArgStoreAtExtCall(const CallBase* cs, const CallICF
     }
 }
 
+// Give each output its own integer definition. Storing BlkPtr directly
+// would let a consumer constrain different characters as one value.
+NodeID PAGBuilder::addUnknownInteger(const CallBase* cs, const SVFType* type)
+{
+    NodeID value = pag->addValNode(NodeIDAllocator::get()->allocateValueId(), type,
+                                   llvmModuleSet()->getCallICFGNode(cs));
+    llvmModuleSet()->addToSVFVar2LLVMValueMap(cs, pag->getGNode(value));
+    addCopyEdge(pag->getBlkPtr(), value, CopyStmt::COPYVAL);
+    return value;
+}
+
+void PAGBuilder::handleLineInput(const CallBase* cs, const llvm::ConstantInt* count)
+{
+    const NodeID result = getValueNode(cs);
+    if (count && (count->isNegative() || count->isZero()))
+    {
+        addCopyEdge(pag->getNullPtr(), result, CopyStmt::COPYVAL);
+        return;
+    }
+
+    // n includes the terminator. For gets and runtime bounds keep every
+    // modeled field. As with fscanf, FILE internals are opaque.
+    const Value* dst = cs->getArgOperand(0);
+    std::vector<AccessPath> fields;
+    const Type* type = getBaseTypeAndFlattenedFields(dst, fields, count);
+    const SVFType* base = llvmModuleSet()->getSVFType(type);
+    for (const AccessPath& field : fields)
+    {
+        const SVFType* element = pag->getFlatternedElemType(base, field.getConstantStructFldIdx());
+        NodeID address = getGepValVar(dst, field, element);
+        addStoreEdge(addUnknownInteger(cs, SVFType::getSVFInt8Type()), address);
+    }
+
+    // Keep a single definition of the return value across success and failure.
+    NodeID success = addUnknownInteger(cs, llvmModuleSet()->getSVFType(Type::getInt1Ty(cs->getContext())));
+    NodeID selected = pag->addValNode(NodeIDAllocator::get()->allocateValueId(),
+                                      llvmModuleSet()->getSVFType(cs->getType()),
+                                      llvmModuleSet()->getCallICFGNode(cs));
+    llvmModuleSet()->addToSVFVar2LLVMValueMap(cs, pag->getGNode(selected));
+    addSelectStmt(selected, getValueNode(dst), pag->getNullPtr(), success);
+    addCopyEdge(selected, result, CopyStmt::COPYVAL);
+}
+
 void PAGBuilder::handleExtCall(const CallBase* cs, const Function* callee)
 {
     const CallICFGNode *callICFGNode = llvmModuleSet()->getCallICFGNode(cs);
 
     if (hasNondetArgStoreAtExtCall(callICFGNode))
     {
-        handleNondetArgStoreAtExtCall(cs, callICFGNode);
+        if (cs->arg_size() == 3 && (callee->getName() == "fgets" || callee->getName() == "fgets_unlocked"))
+            handleLineInput(cs, SVFUtil::dyn_cast<ConstantInt>(cs->getArgOperand(1)));
+        else if (cs->arg_size() == 1 && callee->getName() == "gets")
+            handleLineInput(cs, nullptr);
+        else
+            handleNondetArgStoreAtExtCall(cs, callICFGNode);
     }
     else if (isHeapAllocExtCallViaRet(callICFGNode))
     {
         NodeID val = llvmModuleSet()->getValueNode(cs);
         NodeID obj = llvmModuleSet()->getObjectNode(cs);
         addAddrWithHeapSz(obj, val, cs);
+        if (llvmModuleSet()->hasExtFuncAnnotation(callee, "ZERO_FILL_RET"))
+        {
+            // calloc returns zero-filled memory: store the byte 0 through every
+            // field of the new object, as the memset branch below stores its value.
+            // The symbol table collected this constant for the call.
+            NodeID zero = getValueNode(ConstantInt::get(Type::getInt8Ty(cs->getContext()), 0));
+            std::vector<AccessPath> fields;
+            const Type* type = getBaseTypeAndFlattenedFields(cs, fields, nullptr);
+            for (const AccessPath& field : fields)
+            {
+                const SVFType* elementType = pag->getFlatternedElemType(
+                                                 llvmModuleSet()->getSVFType(type),
+                                                 field.getConstantStructFldIdx());
+                addStoreEdge(zero, getGepValVar(cs, field, elementType));
+            }
+        }
     }
     else if (isHeapAllocExtCallViaArg(callICFGNode))
     {
@@ -502,12 +650,118 @@ void PAGBuilder::handleExtCall(const CallBase* cs, const Function* callee)
             writeWrnMsg("Arg receiving new object must be pointer type");
         }
     }
+    else if (cs->arg_size() >= 3 && llvmModuleSet()->hasExtFuncAnnotation(callee, "BOUNDED_PRINTF"))
+    {
+        // A typeless ExtAPI offset is in bytes. Retain the array type on
+        // element indices so wide field 1 addresses the second wchar_t.
+        auto addressOfField = [&](const Value* arg, const Type* type, const AccessPath& field)
+        {
+            const SVFType* base = llvmModuleSet()->getSVFType(type);
+            const auto index = field.getConstantStructFldIdx();
+            const SVFType* element = pag->getFlatternedElemType(base, index);
+            const auto* array = SVFUtil::dyn_cast<ArrayType>(type);
+            if (!array || !array->getElementType()->isIntegerTy())
+                return getGepValVar(arg, field, element);
+            AccessPath path(index);
+            path.addOffsetVarAndGepTypePair(field.getIdxOperandPairVec().front().first, base);
+            return getGepValVar(arg, path, element);
+        };
+        auto readString = [&](const Value* arg)
+        {
+            std::vector<AccessPath> fields;
+            const Type* type = getBaseTypeAndFlattenedFields(arg, fields, nullptr);
+            for (const AccessPath& field : fields)
+                addLoadEdge(addressOfField(arg, type, field), pag->addDummyValNode());
+        };
+        const Value* fmt = cs->getArgOperand(2);
+        readString(fmt);
+        auto storeUnknown = [&](NodeID address, const SVFType* type)
+        {
+            addStoreEdge(addUnknownInteger(cs, type), address);
+        };
+        Set<u32_t> reads, writes;
+        bool known = printfPointerEffects(fmt, reads, writes);
+        for (u32_t i = 3; i < cs->arg_size(); ++i)
+        {
+            const Value* arg = cs->getArgOperand(i);
+            if (!arg->getType()->isPointerTy())
+                continue;
+            if (!known || reads.count(i))
+                readString(arg);
+            if (!known || writes.count(i))
+            {
+                const Type* type = llvmModuleSet()->getTypeInference()->inferObjType(arg);
+                storeUnknown(getValueNode(arg), llvmModuleSet()->getSVFType(
+                                 type->isIntegerTy() ? type : cs->getType()));
+            }
+        }
+
+        // n includes the terminator. A zero bound still evaluates the format.
+        const Value* dst = cs->getArgOperand(0);
+        const auto* count = SVFUtil::dyn_cast<ConstantInt>(cs->getArgOperand(1));
+        if (!count || !count->isZero())
+        {
+            std::vector<AccessPath> fields;
+            const Type* type = getBaseTypeAndFlattenedFields(dst, fields, nullptr);
+            const auto* width = llvm::mdconst::dyn_extract_or_null<ConstantInt>(
+                                    cs->getModule()->getModuleFlag("wchar_size"));
+            const unsigned bytes = callee->getName() == "snprintf" ? 1 : (width ? width->getZExtValue() : 0);
+            const SVFType* character = llvmModuleSet()->getSVFType(
+                                           Type::getIntNTy(cs->getContext(), bytes ? bytes * 8 : 8));
+            const auto* array = SVFUtil::dyn_cast<ArrayType>(type);
+            const Type* element = array ? array->getElementType() : type;
+            // For flat integer arrays compare in bytes, including wide
+            // output into byte storage. Retain all fields for opaque layouts.
+            const unsigned stride = element->isIntegerTy() ? element->getIntegerBitWidth() / 8 : 0;
+            for (const AccessPath& field : fields)
+            {
+                auto index = field.getConstantStructFldIdx();
+                if (count && bytes && stride && uint64_t(index) * stride / bytes >= count->getZExtValue())
+                    break;
+                storeUnknown(addressOfField(dst, type, field), character);
+            }
+        }
+        addCopyEdge(pag->getBlkPtr(), getValueNode(cs), CopyStmt::COPYVAL);
+    }
     else if (llvmModuleSet()->hasExtFuncAnnotation(callee, "STRCAT") ||
              llvmModuleSet()->hasExtFuncAnnotation(callee, "STRCPY"))
     {
-        // strcpy/strcat: add only ret = dst. Unlike the memcpy branch below, add no
-        // field copies (addComplexConsForExt), because the copied range depends on
-        // the string contents. AbsExtAPI's strcpy/strcat handlers write dst.
+        // strcpy/strcat write an unknown number of destination bytes, so
+        // store an unknown value through every field of the destination,
+        // as the memset branch below stores its value.
+        // wcsncpy counts wide elements. Read possible source characters and
+        // model destination padding even when the source object is shorter.
+        const Value* arg = cs->getArgOperand(0);
+        const Value* dstCount = nullptr;
+        if (callee->getName() == "wcsncpy" && cs->arg_size() == 3)
+        {
+            const auto* count = SVFUtil::dyn_cast<ConstantInt>(cs->getArgOperand(2));
+            const auto* width = llvm::mdconst::dyn_extract_or_null<ConstantInt>(
+                                    cs->getModule()->getModuleFlag("wchar_size"));
+            // A flattened field is one wchar_t only for a matching layout.
+            // With opaque or byte storage retain all modeled fields.
+            auto fieldCount = [&](const Value* ptr) -> const Value*
+            {
+                if (!count || count->isZero())
+                    return count;
+                const Type* type = llvmModuleSet()->getTypeInference()->inferObjType(getBaseValueForExtArg(ptr));
+                if (const auto* array = SVFUtil::dyn_cast<ArrayType>(type))
+                    type = array->getElementType();
+                return width && type->isIntegerTy(width->getZExtValue() * 8) ? count : nullptr;
+            };
+            const Value* src = cs->getArgOperand(1);
+            addCharacterLoads(src, fieldCount(src));
+            dstCount = fieldCount(arg);
+        }
+        std::vector<AccessPath> fields;
+        const Type* type = getBaseTypeAndFlattenedFields(arg, fields, dstCount);
+        for (const AccessPath& field : fields)
+        {
+            const SVFType* elementType = pag->getFlatternedElemType(
+                                             llvmModuleSet()->getSVFType(type),
+                                             field.getConstantStructFldIdx());
+            addStoreEdge(pag->getBlkPtr(), getGepValVar(arg, field, elementType));
+        }
         if(SVFUtil::isa<PointerType>(cs->getType()))
             addCopyEdge(getValueNode(cs->getArgOperand(0)), getValueNode(cs), CopyStmt::COPYVAL);
     }
@@ -531,17 +785,7 @@ void PAGBuilder::handleExtCall(const CallBase* cs, const Function* callee)
         // strlen(p) and wcslen(p) read characters, not just p's address.
         // For char s[4]="ABC", represent reads of s[0..3] so a write
         // to s[1] in a callee can reach this call through the SVFG.
-        std::vector<AccessPath> fields;
-        const Value* arg = cs->getArgOperand(0);
-        const Type* type = getBaseTypeAndFlattenedFields(arg, fields, nullptr);
-        for (const AccessPath& field : fields)
-        {
-            const SVFType* elementType = pag->getFlatternedElemType(
-                                             llvmModuleSet()->getSVFType(type),
-                                             field.getConstantStructFldIdx());
-            NodeID address = getGepValVar(arg, field, elementType);
-            addLoadEdge(address, pag->addDummyValNode());
-        }
+        addCharacterLoads(cs->getArgOperand(0));
     }
     else if(LLVMUtil::isMemsetExtFun(callee))
     {
@@ -560,6 +804,13 @@ void PAGBuilder::handleExtCall(const CallBase* cs, const Function* callee)
             addStoreEdge(getValueNode(cs->getArgOperand(1)),dField);
         }
         if(SVFUtil::isa<PointerType>(cs->getType()))
+            addCopyEdge(getValueNode(cs->getArgOperand(0)), getValueNode(cs), CopyStmt::COPYVAL);
+    }
+    else if (llvmModuleSet()->hasExtFuncAnnotation(callee, "RETURN_ARG0"))
+    {
+        // The result is argument 0, e.g. llvm.threadlocal.address(p) == p in one thread.
+        if (cs->arg_size() >= 1 && cs->getArgOperand(0)->getType()->isPointerTy() &&
+                SVFUtil::isa<PointerType>(cs->getType()))
             addCopyEdge(getValueNode(cs->getArgOperand(0)), getValueNode(cs), CopyStmt::COPYVAL);
     }
     else if(callee->getName().compare("dlsym") == 0)

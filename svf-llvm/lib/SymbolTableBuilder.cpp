@@ -230,6 +230,12 @@ void SymbolTableBuilder::buildMemModel()
                     const Value* Callee = cs->getCalledOperand();
                     collectSym(Callee);
 
+                    // A ZERO_FILL_RET allocator (calloc) stores the byte 0 into its
+                    // new object; collect that constant like a program constant.
+                    const Function* callee = LLVMUtil::getCallee(cs);
+                    if (callee && llvmModuleSet()->hasExtFuncAnnotation(callee, "ZERO_FILL_RET"))
+                        collectSym(ConstantInt::get(Type::getInt8Ty(cs->getContext()), 0));
+
                     // TODO handle inlineAsm
                     /// if (SVFUtil::isa<InlineAsm>(Callee))
                     if (Options::EnableTypeCheck())

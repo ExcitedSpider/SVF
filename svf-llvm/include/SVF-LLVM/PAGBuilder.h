@@ -344,6 +344,9 @@ protected:
     //@{
     virtual const Type *getBaseTypeAndFlattenedFields(const Value *V, std::vector<AccessPath> &fields, const Value* szValue);
     virtual void addComplexConsForExt(Value *D, Value *S, const Value* sz);
+    void addCharacterLoads(const Value* arg, const Value* count = nullptr);
+    NodeID addUnknownInteger(const CallBase* cs, const SVFType* type);
+    void handleLineInput(const CallBase* cs, const llvm::ConstantInt* count);
     virtual void handleNondetArgStoreAtExtCall(const CallBase* cs, const CallICFGNode* callICFGNode);
     virtual void handleExtCall(const CallBase* cs, const Function* callee);
     //@}
