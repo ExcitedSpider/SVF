@@ -75,12 +75,6 @@ protected:
     }
 
     /// Wrappers used internally, not expose to Andersen Pass
-    //@{
-    inline NodeID getReturnNode(const FunObjVar* value) const
-    {
-        return pag->getReturnNode(value);
-    }
-
     inline NodeID getVarargNode(const FunObjVar* value) const
     {
         return pag->getVarargNode(value);
@@ -178,7 +172,7 @@ public:
     CopyCGEdge* addCopyCGEdge(NodeID src, NodeID dst);
     /// Add Gep edge
     NormalGepCGEdge* addNormalGepCGEdge(NodeID src, NodeID dst, const AccessPath& ap);
-    VariantGepCGEdge* addVariantGepCGEdge(NodeID src, NodeID dst);
+    VariantGepCGEdge* addVariantGepCGEdge(NodeID src, NodeID dst, const NodeBS& fields);
     /// Add Load edge
     LoadCGEdge* addLoadCGEdge(NodeID src, NodeID dst);
     /// Add Store edge
